@@ -2,10 +2,13 @@
 //! the host's virtual display sized to the window.
 
 mod controls;
-pub mod dialog;
+pub mod hosts;
+mod surface;
+pub mod theme;
 mod keymap;
 mod reconnect;
 mod render;
+mod signals;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -50,6 +53,10 @@ pub struct Options {
     /// Start a new session when an established one drops.
     pub reconnect: bool,
 }
+
+/// The generation of the event that asks the viewer to quit; sessions
+/// never get it.
+const STOP: u64 = u64::MAX;
 
 static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -143,6 +150,11 @@ impl App {
         if let Some(scale) = actions.render_scale {
             self.cfg.op.lock().render_scale = scale;
             self.send_resize();
+        }
+        if actions.toggle_sound
+            && let Some(player) = &self.cfg.audio
+        {
+            player.set_muted(!player.muted());
         }
         if actions.restart {
             self.release_all();
@@ -353,7 +365,13 @@ impl App {
 /// desktops match windows to `pippin.desktop`.
 pub(crate) fn app_window_attributes() -> WindowAttributes {
     use winit::platform::{wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11};
-    let attrs = Window::default_attributes();
+    // X11 shows this; Wayland compositors take the icon from the desktop
+    // entry matching the app id.
+    let icon = image::load_from_memory(include_bytes!("../../assets/icons/pippin-256.png"))
+        .ok()
+        .map(|i| i.into_rgba8())
+        .and_then(|i| winit::window::Icon::from_rgba(i.to_vec(), i.width(), i.height()).ok());
+    let attrs = Window::default_attributes().with_window_icon(icon);
     let attrs = WindowAttributesExtWayland::with_name(attrs, "pippin", "pippin");
     WindowAttributesExtX11::with_name(attrs, "pippin", "pippin")
 }
@@ -363,9 +381,14 @@ impl ApplicationHandler<Tagged> for App {
         if self.window.is_some() {
             return;
         }
-        let attrs = app_window_attributes()
+        use winit::platform::startup_notify::{EventLoopExtStartupNotify, WindowAttributesExtStartupNotify};
+        let mut attrs = app_window_attributes()
             .with_title(format!("{} — connecting…", self.opts.title))
             .with_inner_size(LogicalSize::new(self.opts.size.0, self.opts.size.1));
+        // Started from the tray: the click's token lets the window take focus.
+        if let Some(token) = el.read_token_from_env() {
+            attrs = attrs.with_activation_token(token);
+        }
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(el, format!("creating window: {e}")),
@@ -379,6 +402,10 @@ impl ApplicationHandler<Tagged> for App {
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, Tagged { generation, event }: Tagged) {
+        if generation == STOP {
+            // SIGTERM or SIGINT: leave as if the window was closed.
+            return el.exit();
+        }
         if generation != self.generation {
             return;
         }
@@ -504,6 +531,7 @@ impl ApplicationHandler<Tagged> for App {
                         half: self.cfg.op.lock().render_scale < 1.0,
                         retina,
                         fullscreen: w.fullscreen().is_some(),
+                        sound: self.cfg.audio.as_ref().map(|p| !p.muted()),
                     };
                     let actions = r.render(w, view);
                     self.apply_controls(actions);
@@ -574,8 +602,7 @@ impl ApplicationHandler<Tagged> for App {
     }
 }
 
-/// The one event loop shared by the connect dialog and the viewer; winit
-/// allows only one per process, so each runs on it in turn.
+/// The viewer's event loop; winit allows only one per process.
 pub fn event_loop() -> Result<EventLoop<Tagged>> {
     Ok(EventLoop::<Tagged>::with_user_event().build()?)
 }
@@ -586,6 +613,7 @@ pub fn run(event_loop: &mut EventLoop<Tagged>, cfg: Config, opts: Options) -> Re
         event_loop.owned_display_handle(),
     )));
     let reconnect = opts.reconnect;
+    signals::forward(event_loop.create_proxy(), || Tagged { generation: STOP, event: Event::Closed(None) });
     let mut app = App {
         cfg,
         opts,

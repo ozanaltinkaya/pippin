@@ -81,6 +81,8 @@ struct Inner {
     jitter: Mutex<Jitter>,
     /// The output thread has (or is opening) a stream.
     running: AtomicBool,
+    /// Sound is switched off: incoming audio is dropped.
+    muted: AtomicBool,
     wake: Sender<()>,
 }
 
@@ -93,12 +95,17 @@ pub struct Player {
 
 impl Player {
     /// Starts the output thread if audio can work at all: libfdk-aac loads
-    /// and there is an output device.
-    pub fn new() -> Result<Self> {
+    /// and there is an output device. `muted` is the starting state.
+    pub fn new(muted: bool) -> Result<Self> {
         aac::available()?;
         cpal::default_host().default_output_device().context("no audio output device")?;
         let (wake, rx) = crossbeam_channel::bounded(1);
-        let inner = Arc::new(Inner { jitter: Mutex::default(), running: AtomicBool::new(false), wake });
+        let inner = Arc::new(Inner {
+            jitter: Mutex::default(),
+            running: AtomicBool::new(false),
+            muted: AtomicBool::new(muted),
+            wake,
+        });
         let weak = Arc::downgrade(&inner);
         std::thread::Builder::new()
             .name("audio-out".into())
@@ -110,8 +117,9 @@ impl Player {
     /// Queues one decoded packet of interleaved stereo.
     pub fn push(&self, pcm: &[i16]) {
         // The host sends digital silence whenever nothing plays; it's
-        // indistinguishable from the underrun fill, so skip it.
-        if pcm.iter().all(|&s| s == 0) {
+        // indistinguishable from the underrun fill, so skip it. While muted
+        // nothing is queued, so the device closes once it idles.
+        if self.muted() || pcm.iter().all(|&s| s == 0) {
             return;
         }
         {
@@ -121,6 +129,19 @@ impl Player {
         }
         if !self.inner.running.swap(true, Ordering::AcqRel) {
             let _ = self.inner.wake.try_send(());
+        }
+    }
+
+    pub fn muted(&self) -> bool {
+        self.inner.muted.load(Ordering::Acquire)
+    }
+
+    /// Switches sound off or on. Switching off also drops what's buffered,
+    /// so it goes quiet at once.
+    pub fn set_muted(&self, muted: bool) {
+        self.inner.muted.store(muted, Ordering::Release);
+        if muted {
+            self.flush();
         }
     }
 
@@ -268,7 +289,7 @@ mod device_tests {
     #[test]
     #[ignore]
     fn plays_on_default_device() {
-        let p = Player::new().unwrap();
+        let p = Player::new(false).unwrap();
         let packet: Vec<i16> = (0..480 * CHANNELS).map(|i| if i % 4 < 2 { 1 } else { -1 }).collect();
         for _ in 0..100 {
             p.push(&packet);
@@ -278,5 +299,30 @@ mod device_tests {
         assert!(p.inner.running.load(Ordering::Acquire));
         assert!(j.queue.len() <= samples(MAX_BUFFERED), "device isn't consuming: {}", j.queue.len());
         eprintln!("buffered {} samples, {} underruns, {} dropped", j.queue.len(), j.underruns, j.dropped);
+    }
+}
+
+#[cfg(test)]
+mod mute_tests {
+    use super::*;
+
+    fn player(muted: bool) -> Player {
+        // No device or thread needed: push only queues and wakes.
+        let (wake, _rx) = crossbeam_channel::bounded(1);
+        let inner =
+            Arc::new(Inner { jitter: Mutex::default(), running: AtomicBool::new(true), muted: AtomicBool::new(muted), wake });
+        Player { inner }
+    }
+
+    #[test]
+    fn muted_drops_sound_and_unmuting_lets_it_through() {
+        let p = player(true);
+        p.push(&[1; 960]);
+        assert!(p.inner.jitter.lock().queue.is_empty());
+        p.set_muted(false);
+        p.push(&[1; 960]);
+        assert_eq!(p.inner.jitter.lock().queue.len(), 960);
+        p.set_muted(true);
+        assert!(p.inner.jitter.lock().queue.is_empty(), "muting drops what's buffered");
     }
 }

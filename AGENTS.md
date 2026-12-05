@@ -28,6 +28,7 @@ Tests marked `--ignored` need hardware or sample data:
 | `decodes_sample_streams`, `hw_rejects_unsupported_streams` | Sample HEVC streams in `PIPPIN_TEST_HEVC_DIR` (see `src/video/decoder.rs`). |
 | `bench_threads` | A recorded stream in `PIPPIN_BENCH_HEVC` (record one with `PIPPIN_DUMP_HEVC`). |
 | `plays_on_default_device` | A working audio output. |
+| `renders_hosts_window` | A GPU or software renderer (no display). Set `PIPPIN_UI_SHOTS` to a directory to keep the PNGs and look at them. |
 
 ## Running the Viewer Without a Mac
 
@@ -44,12 +45,14 @@ The viewer opens its window before it connects, so the UI can be exercised again
 * **No idle redraws:** Don't pass `RedrawRequested` to egui; it answers every redraw with another. Pointer movement away from the toolbar must not redraw the window.
 * **Session events are generation-tagged:** Each session gets a new generation, and events from an older one are dropped (`user_event` in `src/ui/mod.rs`). Keep this when adding events.
 * **Don't log secrets:** Passwords and clipboard contents are never logged, at any verbosity.
+* **Sessions are processes in tray mode:** The tray starts each session as `pippin <host>` and passes no password; the child reads it from the keyring. Keep the tray free of session code, so a viewer crash can't take it down. It stops a session with SIGTERM, which the viewer turns into the same clean shutdown as closing its window (`src/ui/signals.rs`). Never SIGKILL a viewer: the Mac keeps streaming to a session that wasn't shut down, and new connections get no video until it times out.
 
 ## Where Things Live
 
 * **Protocol:** `src/proto/` holds the RFB control protocol: authentication, the encrypted record layer, messages and media offers. `src/rtp/` holds SRTP, RTCP feedback and HEVC depayloading.
 * **Session:** `src/session/` runs the control and media threads. `operating.rs` holds the quality levers and the commands for `PIPPIN_CONTROL_FIFO`.
-* **Viewer:** `src/ui/` holds the window, input forwarding, rendering, the toolbar (`controls.rs`), the connect dialog and reconnect policy.
+* **Viewer:** `src/ui/` holds the window, input forwarding, rendering, the toolbar (`controls.rs`) and reconnect policy.
+* **Tray & Hosts:** `src/tray.rs` runs tray mode (no host given): the menu, one `pippin <host>` child process per session, and the socket that sends later launches to the running tray. `src/hosts.rs` is the saved-host model and `hosts.toml`. The Hosts window is `src/ui/hosts.rs`, styled by `src/ui/theme.rs` (palette, Inter font, custom widgets) and drawn by `src/ui/surface.rs`.
 * **Wire format:** `src/interop_tests.rs` pins messages and ciphers byte for byte to vectors from iShareScreen. A wire format change needs a matching vector.
 * **Upstream:** `reference/` is git-ignored. Clone [iShareScreen](https://github.com/renegadelink/iShareScreen) into `reference/iShareScreen` to read the Python reference implementation. It is also AGPL-3.0, so its code can be ported with credit.
 

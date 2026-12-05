@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22">
+  <!-- The tray glyph; render.sh fills in GLYPH and PIP. -->
+  <rect x="2.75" y="4.75" width="16.5" height="12.5" rx="2.5" fill="none" stroke="GLYPH" stroke-width="1.5"/>
+  <rect x="10" y="9.75" width="7.25" height="5.5" rx="1" fill="PIP"/>
+</svg>

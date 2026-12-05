@@ -18,8 +18,6 @@ pub enum Source {
     Stdin,
     Keyring,
     Prompt,
-    /// Typed into the connect dialog; its checkbox is the save decision.
-    Dialog,
 }
 
 /// How to get the missing connection details.
@@ -29,20 +27,15 @@ pub enum Mode {
     Direct,
     /// Ask for the password on the terminal.
     Terminal,
-    /// Show the connect dialog.
-    Dialog,
-    /// Something is missing and there is no way to ask.
+    /// There is no password and no terminal to ask on.
     Missing,
 }
 
-/// Picks how to proceed. The dialog is for launches without a terminal
-/// (e.g. from a .desktop file) or when asked for with `--dialog`.
-pub fn choose(force_dialog: bool, have_target: bool, have_password: bool, tty: bool) -> Mode {
+/// Picks how to get the password for a known host and user.
+pub fn choose(have_password: bool, tty: bool) -> Mode {
     match () {
-        _ if force_dialog => Mode::Dialog,
-        _ if have_target && have_password => Mode::Direct,
-        _ if !tty => Mode::Dialog,
-        _ if have_target => Mode::Terminal,
+        _ if have_password => Mode::Direct,
+        _ if tty => Mode::Terminal,
         _ => Mode::Missing,
     }
 }
@@ -121,15 +114,6 @@ pub fn lookup(
     Ok(None)
 }
 
-/// The password for a dialog submission: what was typed, or with the field
-/// left empty, the stored one (`stored` is only asked then).
-pub fn dialog_password(typed: String, stored: impl FnOnce() -> Option<String>) -> Option<(String, Source)> {
-    if !typed.is_empty() {
-        return Some((typed, Source::Dialog));
-    }
-    stored().map(|p| (p, Source::Keyring))
-}
-
 /// Picks the password: explicit, then stdin, then keyring, then the prompt.
 #[cfg(test)]
 pub fn resolve(
@@ -145,15 +129,13 @@ pub fn resolve(
     }
 }
 
-/// Saving is opt-in: always with `save` (`--save-password`, or the dialog's
-/// checkbox), otherwise only a terminal-prompted password the user agrees to
-/// keep. A dialog password is never asked about on the terminal.
+/// Saving is opt-in: always with `save` (`--save-password`), otherwise only
+/// a terminal-prompted password the user agrees to keep.
 pub fn should_save(source: Source, save: bool, interactive: bool) -> bool {
     match source {
         Source::Keyring => false,
         _ if save => true,
         Source::Prompt => interactive,
-        Source::Dialog => false,
         _ => false,
     }
 }
@@ -206,13 +188,14 @@ pub fn after_auth(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use parking_lot::Mutex;
     use std::collections::HashMap;
 
+    /// An in-memory keyring.
     #[derive(Default)]
-    struct Mem {
+    pub(crate) struct Mem {
         map: Mutex<HashMap<String, String>>,
         broken: bool,
     }
@@ -336,14 +319,10 @@ mod tests {
     }
 
     #[test]
-    fn when_to_show_the_dialog() {
-        // (force, target, password, tty)
-        assert_eq!(choose(true, true, true, true), Mode::Dialog);
-        assert_eq!(choose(false, true, true, false), Mode::Direct, "keyring hit skips the dialog");
-        assert_eq!(choose(false, true, false, false), Mode::Dialog);
-        assert_eq!(choose(false, false, false, false), Mode::Dialog);
-        assert_eq!(choose(false, true, false, true), Mode::Terminal);
-        assert_eq!(choose(false, false, false, true), Mode::Missing);
+    fn how_to_get_the_password() {
+        assert_eq!(choose(true, false), Mode::Direct, "a keyring hit needs no terminal");
+        assert_eq!(choose(false, true), Mode::Terminal);
+        assert_eq!(choose(false, false), Mode::Missing);
     }
 
     #[test]
@@ -352,24 +331,7 @@ mod tests {
         assert_eq!(lookup(None, None, &stored("kr"), ACC).unwrap(), Some(("kr".into(), Source::Keyring)));
     }
 
-    #[test]
-    fn dialog_checkbox_decides_and_never_asks() {
-        let m = Mem::default();
-        assert!(!should_save(Source::Dialog, false, true));
-        after_auth(&m, ACC, "unticked", Source::Dialog, true, false, no_confirm);
-        after_auth(&m, ACC, "wrong", Source::Dialog, false, true, no_confirm);
-        assert!(m.get(ACC).unwrap().is_none());
-        after_auth(&m, ACC, "ticked", Source::Dialog, true, true, no_confirm);
-        assert_eq!(m.get(ACC).unwrap().as_deref(), Some("ticked"));
-    }
 
-    #[test]
-    fn empty_dialog_password_uses_keyring() {
-        let none = || -> Option<String> { panic!("looked up") };
-        assert_eq!(dialog_password("typed".into(), none), Some(("typed".into(), Source::Dialog)));
-        assert_eq!(dialog_password(String::new(), || Some("kr".into())), Some(("kr".into(), Source::Keyring)));
-        assert_eq!(dialog_password(String::new(), || None), None);
-    }
 
     #[test]
     fn rejected_keyring_password_is_removed() {

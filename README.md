@@ -12,18 +12,24 @@ Normally reserved for Mac-to-Mac connections, Apple's high-performance mode deli
 * **Zero-Lag Cursor:** Renders the cursor locally so mouse movement always feels instant.
 * **GPU-Accelerated:** Uses hardware decoding via CUDA or VAAPI whenever supported.
 * **Two-Way Clipboard:** Copy and paste text and images seamlessly between Linux and macOS.
+* **Lives in the Tray:** Your Macs are one click away in the system tray; passwords stay in your keyring.
 
 ## Requirements
 
 * **Host (Mac):** Apple Silicon running macOS Sonoma (14.0) or later.
 * **Client (Linux):** X11 or Wayland with a `wgpu`-supported GPU (Vulkan or OpenGL).
+* **System Tray:** Any panel that supports StatusNotifierItem (KDE Plasma, Xfce, Cinnamon, and most others). GNOME needs the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/). Without a tray, `pippin` opens its Hosts window instead.
 * **Network:** IPv4 with UDP ports `5900` and `5901` open.
-* **Audio (Optional):** Install `libfdk-aac` (`pacman -S libfdk-aac`, `apt install libfdk-aac2`, or `dnf install fdk-aac`). Without it, `pippin` runs silently.
+* **Audio (Optional):** Install `libfdk-aac` (`pacman -S libfdk-aac`, `apt install libfdk-aac2`, or `fdk-aac` from RPM Fusion nonfree on Fedora). Without it, `pippin` runs silently. Fedora's own `fdk-aac-free` leaves out the SBR the Mac's audio needs; replace it with `sudo dnf swap fdk-aac-free fdk-aac`.
 
 ## Quick Start
 
 1. On your Mac, enable **System Settings → General → Sharing → Screen Sharing**.
-2. On Linux, install `pippin` (see below) and connect:
+2. On Linux, install `pippin` (see below) and start it from your application menu, or run `pippin`. It settles in the system tray.
+3. The first time, the Hosts window opens. Add your Mac's address, your user name and your password.
+4. Click the tray icon and pick your Mac.
+
+You can also connect straight from a terminal:
 
 ```sh
 pippin my-mac.local -u alice
@@ -78,13 +84,26 @@ install -Dm644 assets/pippin.desktop ~/.local/share/applications/pippin.desktop
 install -Dm644 assets/pippin.svg ~/.local/share/icons/hicolor/scalable/apps/pippin.svg
 ```
 
+## Tray & Hosts
+
+Run `pippin` without a host and it stays in the system tray. Click the icon for its menu:
+
+* **Your Macs** are listed at the top. Pick one to connect; the one you're connected to has a check mark. Picking another Mac ends the current session first, since only one can run at a time.
+* **Disconnect** ends the session (shown while connected).
+* **Hosts…** opens the Hosts window.
+* **Quit** closes the tray and any session.
+
+The Hosts window lists your Macs on the left and the selected one's settings on the right. Add a Mac with **+** and remove it with **−**. Each Mac has a name, an address and port, a user name and a password, plus session settings: the shared screen or a separate login, half resolution, starting with sound on, and swapping Ctrl and ⌘. Changes are saved as you type, to `~/.config/pippin/hosts.toml`. Passwords go to your desktop keyring, never to that file.
+
+Each session runs in its own window, exactly as `pippin <host>` would. Launching `pippin` again while it's running opens the Hosts window. To start `pippin` when you log in, copy its desktop entry to `~/.config/autostart/`.
+
 ## Authentication
 
-Unless `--dialog` is passed, `pippin` checks for your password in the following order:
+When connecting from a terminal, `pippin` checks for your password in the following order:
 1. `--password <PASS>` or the `PIPPIN_PASSWORD` environment variable
 2. Standard input via `--password-stdin`
-3. Your desktop keyring
-4. An interactive terminal prompt (or the GUI connect dialog if launched from an app menu)
+3. Your desktop keyring (the same entries the Hosts window saves)
+4. An interactive terminal prompt
 
 ```sh
 # Example using pass
@@ -97,13 +116,13 @@ When prompted interactively, `pippin` offers to save your password to the deskto
 
 | Flag | Description |
 |---|---|
-| `--dialog` | Always show the GUI connect dialog, even when run from a terminal or with a saved password. |
 | `--session share\|alt` | Share the active user's screen (default), or log into a separate background session. |
 | `--scale N` | Set display scale. Defaults to `2` on HiDPI screens, `1` otherwise. |
 | `--no-auto-resize` | Keep the Mac's display resolution fixed instead of resizing with the window. |
 | `--render-scale 0.5` | Stream at half resolution. Softens text slightly in exchange for a 75% bandwidth reduction; on a 1× display the Mac's desktop also appears twice as large. |
 | `--decoder <TYPE>` | Choose video decoder: `auto` (default), `cuda`, `vaapi`, or `software`. Use `--vaapi-device` to specify a render node. |
 | `--after-loss idr\|conceal` | On packet loss, freeze until the next keyframe (`idr`, default) or continue with visual artifacts (`conceal`). |
+| `--sound` | Start with sound on. Sound starts off otherwise; the toolbar's speaker button switches it during the session. |
 | `--no-audio` | Mute audio and instruct the Mac not to stream sound. |
 | `--swap-ctrl-cmd` | Map `Ctrl` to `⌘`. By default, `Super` is `⌘` and `Alt` is `⌥`. |
 | `-v`, `-vv` | Enable debug or trace logging (passwords and clipboard contents are never logged). |
@@ -113,6 +132,7 @@ When prompted interactively, `pippin` offers to save your password to the deskto
 A small handle rests at the top of the viewer. Point at it to expand the toolbar:
 
 * **½** streams at half resolution: a quarter of the pixels, so less bandwidth and softer text. On a 2× screen the Mac's layout is unchanged; on a 1× screen the Mac's desktop also appears twice as large.
+* **Speaker** switches the Mac's sound on or off. Sound starts off unless you pass `--sound` (or turn on **Start with sound on** for the host). The button is missing with `--no-audio` or when audio can't play (see **Audio** under Requirements).
 * **Fullscreen** toggles borderless fullscreen (also **Ctrl+Alt+Enter**).
 * **Restart** reconnects the session, even with `--no-reconnect`.
 * **ⓘ** shows the connection status, the active decoder and the shortcuts. It turns amber while connecting.
@@ -146,7 +166,7 @@ sudo sysctl -w net.core.rmem_max=8388608
 ## Limitations
 
 * **Clipboard:** Supports text and images, but not file transfers.
-* **Single Instance / IPv4:** Media ports are fixed, limiting `pippin` to IPv4 and one active session per client machine.
+* **Single Instance / IPv4:** Media ports are fixed, limiting `pippin` to IPv4 and one active session per client machine. Picking another Mac in the tray replaces the running session.
 
 ## Development
 
@@ -157,6 +177,8 @@ cargo test
 ```
 
 * **Wire Format Tests:** `src/interop_tests.rs` verifies the protocol byte-for-byte against reference test vectors.
+* **Hosts Window:** `PIPPIN_UI_SHOTS=/tmp/shots cargo test renders_hosts_window -- --ignored` renders the Hosts window in light and dark to PNGs, no display needed.
+* **Icons:** The window icon (`assets/pippin.svg`) and the tray glyph (`assets/icons/tray.svg`) are rendered to the embedded PNGs by `assets/icons/render.sh`; run it after editing either.
 * **Decoder Tests:** Marked `--ignored` by default as they require sample HEVC streams in `PIPPIN_TEST_HEVC_DIR`. You can generate these using FFmpeg (`testsrc2` + `libx265`); see `src/video/decoder.rs` for expected filenames.
 * **Network Telemetry:** Pass `--stats-json FILE` to log per-second metrics (schema in `src/session/metrics.rs`).
 * **Live Control:** Set `PIPPIN_CONTROL_FIFO=/tmp/pippin.ctl` to adjust parameters on the fly (e.g., `echo 'render_scale 0.5' > /tmp/pippin.ctl`). Supported commands (`render_scale`, `after_loss`, `hold`, `recovery`, `ltr`, `fps`, `keyframe`, `restart`) are documented in `src/session/operating.rs`.

@@ -107,7 +107,12 @@ impl Decoder {
             let err = (lib.config_raw)(handle, &mut ptr, &len);
             if err != AAC_DEC_OK {
                 (lib.close)(handle);
-                return Err(anyhow!("aacDecoder_ConfigRaw: {err:#x}"));
+                // Stripped builds (Fedora's fdk-aac-free) leave out SBR,
+                // which the Mac's AAC-ELD stream needs.
+                return Err(anyhow!(
+                    "this libfdk-aac can't decode the Mac's AAC-ELD with SBR (aacDecoder_ConfigRaw: {err:#x}); \
+                     install the full fdk-aac instead of a stripped build such as Fedora's fdk-aac-free"
+                ));
             }
             Ok(Self { lib, handle, out: vec![0; OUT_SAMPLES] })
         }
@@ -169,9 +174,17 @@ mod tests {
 
     #[test]
     fn decodes_silence_units() {
-        let Ok(mut dec) = Decoder::new() else {
+        if available().is_err() {
             eprintln!("libfdk-aac not installed; skipping");
             return;
+        }
+        let mut dec = match Decoder::new() {
+            Ok(dec) => dec,
+            Err(e) if format!("{e}").contains("can't decode") => {
+                eprintln!("skipping: {e}");
+                return;
+            }
+            Err(e) => panic!("{e:#}"),
         };
         for _ in 0..3 {
             let pcm = dec.decode(&[0; 4]).unwrap();

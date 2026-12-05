@@ -33,6 +33,7 @@ pub(super) struct Actions {
     pub fullscreen: bool,
     pub restart: bool,
     pub render_scale: Option<f64>,
+    pub toggle_sound: bool,
 }
 
 /// What the toolbar shows; owned by the app.
@@ -45,6 +46,9 @@ pub(super) struct View<'a> {
     /// layout; at 1× the Mac's desktop gets larger instead.
     pub retina: bool,
     pub fullscreen: bool,
+    /// Whether sound is on; `None` without audio (`--no-audio`, or no
+    /// decoder or output device), which hides the button.
+    pub sound: Option<bool>,
 }
 
 pub(super) struct Controls {
@@ -302,6 +306,13 @@ impl Controls {
                         actions.render_scale = Some(if view.half { 1.0 } else { 0.5 });
                     }
 
+                    if let Some(on) = view.sound {
+                        let tip = if on { "Sound on — click to mute" } else { "Sound off — click to unmute" };
+                        if self.button(ui, "sound", on, tip, |p, r, c| speaker(p, r, c, on)).clicked() {
+                            actions.toggle_sound = true;
+                        }
+                    }
+
                     let fs = view.fullscreen;
                     let tip = if fs { "Exit fullscreen  (Ctrl+Alt+Enter)" } else { "Fullscreen  (Ctrl+Alt+Enter)" };
                     if self.button(ui, "fullscreen", false, tip, |p, r, c| fullscreen(p, r, c, fs)).clicked() {
@@ -414,6 +425,39 @@ fn fullscreen(p: &Painter, r: Rect, c: Color32, leave: bool) {
     }
 }
 
+/// A speaker: with sound waves when on, crossed out when off.
+fn speaker(p: &Painter, r: Rect, c: Color32, on: bool) {
+    let cy = r.center().y;
+    let x = r.left();
+    // The cone: a small box and a flared front.
+    let body = vec![
+        pos2(x, cy - 2.4),
+        pos2(x + 3.2, cy - 2.4),
+        pos2(x + 7.0, cy - 6.0),
+        pos2(x + 7.0, cy + 6.0),
+        pos2(x + 3.2, cy + 2.4),
+        pos2(x, cy + 2.4),
+    ];
+    p.add(egui::Shape::convex_polygon(body, c, Stroke::NONE));
+    let stroke = Stroke::new(1.5, c);
+    if on {
+        for radius in [3.2_f32, 6.4] {
+            let center = pos2(x + 7.0, cy);
+            let points = (0..=12)
+                .map(|i| {
+                    let a = -0.85 + 1.7 * i as f32 / 12.0;
+                    center + radius * vec2(a.cos(), a.sin())
+                })
+                .collect();
+            p.add(egui::Shape::line(points, stroke));
+        }
+    } else {
+        let (a, b) = (pos2(x + 9.5, cy - 3.0), pos2(x + 14.0, cy + 3.0));
+        p.line_segment([a, b], stroke);
+        p.line_segment([pos2(a.x, b.y), pos2(b.x, a.y)], stroke);
+    }
+}
+
 /// A clockwise arrow around a circle.
 fn restart(p: &Painter, r: Rect, c: Color32) {
     let center = r.center();
@@ -502,6 +546,7 @@ mod display_tests {
             half: false,
             retina,
             fullscreen: false,
+            sound: Some(false),
         }
     }
 
@@ -538,6 +583,7 @@ mod display_tests {
                 actions.restart |= a.restart;
                 actions.fullscreen |= a.fullscreen;
                 actions.render_scale = actions.render_scale.or(a.render_scale);
+                actions.toggle_sound |= a.toggle_sound;
             }
             actions
         }
@@ -584,6 +630,8 @@ mod display_tests {
                 let half = r.controls.buttons["half"].center();
                 let a = click(&mut r, w, half);
                 assert_eq!(a.render_scale, Some(0.5));
+                let sound = r.controls.buttons["sound"].center();
+                assert!(click(&mut r, w, sound).toggle_sound, "clicking the speaker should switch sound");
                 // Clicking ⓘ pins the info card; a click on the Mac closes it.
                 let info = r.controls.buttons["info"].center();
                 click(&mut r, w, info);

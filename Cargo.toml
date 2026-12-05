@@ -49,7 +49,14 @@ keyring = { version = "3", features = ["async-secret-service", "async-io", "cryp
 egui = "0.36"
 egui-wgpu = { version = "0.36", default-features = false }
 egui-winit = { version = "0.36", default-features = false, features = ["clipboard", "wayland", "x11"] }
+ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2.3"
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [build-dependencies]
 bindgen = "0.73.2"
 pkg-config = "0.3.34"
+
+[dev-dependencies]
+egui_kittest = { version = "0.36", features = ["wgpu", "snapshot"] }

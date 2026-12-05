@@ -9,11 +9,14 @@ mod audio;
 mod clipboard;
 mod credentials;
 mod errors;
+mod hosts;
 #[cfg(test)]
 mod interop_tests;
+mod portal;
 mod proto;
 mod rtp;
 mod session;
+mod tray;
 mod ui;
 mod video;
 
@@ -33,17 +36,16 @@ use video::decoder::DecoderKind;
 #[derive(Parser)]
 #[command(version, about = "Connect to a Mac's built-in Screen Sharing in high-performance mode")]
 struct Cli {
-    /// Host name or IPv4 address of the Mac. Asked for in the connect
-    /// dialog when missing and there is no terminal.
+    /// Host name or IPv4 address of the Mac. Without one, pippin runs in
+    /// the system tray with the saved hosts.
     host: Option<String>,
     /// macOS account name.
     #[arg(short, long, env = "PIPPIN_USER")]
     user: Option<String>,
-    /// Always show the connect dialog, even with a terminal or a stored
-    /// password. It's shown anyway when something is missing and stdin
-    /// isn't a terminal (e.g. launched from a .desktop file).
-    #[arg(long)]
-    dialog: bool,
+    /// Name for the window title instead of the host; the tray passes the
+    /// saved host's name.
+    #[arg(long, hide = true)]
+    name: Option<String>,
     /// Account password. Otherwise taken from the keyring or prompted for.
     #[arg(long, env = "PIPPIN_PASSWORD", hide_env_values = true)]
     password: Option<String>,
@@ -118,6 +120,10 @@ struct Cli {
     /// Don't play the Mac's sound (and ask it not to send any).
     #[arg(long)]
     no_audio: bool,
+    /// Start with sound on. Otherwise it starts off; switch it with the
+    /// toolbar's speaker button.
+    #[arg(long, conflicts_with = "no_audio")]
+    sound: bool,
     /// Skip the preliminary connection that wakes the host's daemon.
     #[arg(long)]
     no_warmup: bool,
@@ -210,27 +216,28 @@ fn run() -> Result<()> {
         }
         return Ok(());
     }
+    let Some(host) = cli.host.clone() else {
+        return tray::run(store);
+    };
+    let Some(user) = cli.user.clone() else {
+        bail!("--user is required with a host");
+    };
     let tty = std::io::stdin().is_terminal();
-    let target = cli.host.clone().zip(cli.user.clone());
-    let mut found = None;
-    if let Some((host, user)) = &target
-        && !cli.dialog
-    {
-        let mut stdin = cli.password_stdin.then(|| std::io::stdin().lock());
-        let account = credentials::account(user, host, cli.port);
-        found = credentials::lookup(
-            cli.password.clone(),
-            stdin.as_mut().map(|s| s as &mut dyn BufRead),
-            store.as_ref(),
-            &account,
-        )?;
-    }
+    let mut stdin = cli.password_stdin.then(|| std::io::stdin().lock());
+    let account = credentials::account(&user, &host, cli.port);
+    let found = credentials::lookup(
+        cli.password.clone(),
+        stdin.as_mut().map(|s| s as &mut dyn BufRead),
+        store.as_ref(),
+        &account,
+    )?;
+    drop(stdin);
     let mut event_loop = ui::event_loop()?;
     let mut save = cli.save_password;
-    let mode = credentials::choose(cli.dialog, target.is_some(), found.is_some(), tty);
-    let (host, user, password, source) = match (mode, target, found) {
-        (credentials::Mode::Direct, Some((h, u)), Some((p, s))) => (h, u, p, s),
-        (credentials::Mode::Terminal, Some((h, u)), _) => {
+    let (host, user, password, source) = match (credentials::choose(found.is_some(), tty), found) {
+        (credentials::Mode::Direct, Some((p, s))) => (host, user, p, s),
+        (credentials::Mode::Terminal, _) => {
+            let (h, u) = (host, user);
             let p = rpassword::prompt_password(format!("Password for {u}@{h}: "))?;
             // Asked up front, while the user is at the terminal; the password
             // is only stored once the host accepts it.
@@ -242,73 +249,15 @@ fn run() -> Result<()> {
             }
             (h, u, p, credentials::Source::Prompt)
         }
-        (credentials::Mode::Dialog, ..) => return dialog_loop(&mut event_loop, &cli, &store),
-        _ => bail!("the host and --user are required (or use --dialog)"),
+        _ => bail!(
+            "no saved password for {account}: run this from a terminal to type it, \
+             or save it in the Hosts window (run pippin without a host)"
+        ),
     };
-    connect(&mut event_loop, &cli, &store, &host, &user, password, source, save, false).map(drop)
+    connect(&mut event_loop, &cli, &store, &host, &user, password, source, save)
 }
 
-/// Shows the connect dialog until a session runs or the user cancels; any
-/// failure brings the dialog back with the error under the fields.
-fn dialog_loop(
-    event_loop: &mut winit::event_loop::EventLoop<ui::Tagged>,
-    cli: &Cli,
-    store: &Arc<dyn credentials::Store>,
-) -> Result<()> {
-    let mut fields = ui::dialog::Fields {
-        host: cli.host.clone().unwrap_or_default(),
-        user: cli.user.clone().unwrap_or_default(),
-        password: cli.password.clone().unwrap_or_default(),
-        save: cli.save_password,
-    };
-    let mut error = None;
-    let port = cli.port;
-    // Probed once: the keyring doesn't come and go while the dialog is open.
-    let keyring = credentials::available(store.as_ref(), &credentials::account(&fields.user, &fields.host, port));
-    if !keyring {
-        fields.save = false;
-    }
-    let stored = |host: &str, user: &str| match store.get(&credentials::account(user, host, port)) {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::warn!("keyring unavailable: {e:#}");
-            None
-        }
-    };
-    loop {
-        let has_saved = {
-            let store = store.clone();
-            move |host: &str, user: &str| matches!(store.get(&credentials::account(user, host, port)), Ok(Some(_)))
-        };
-        let Some(f) = ui::dialog::run(event_loop, fields.clone(), error.take(), keyring, has_saved)? else {
-            return Ok(());
-        };
-        let Some((password, source)) = credentials::dialog_password(f.password.clone(), || stored(&f.host, &f.user))
-        else {
-            error = Some(format!("No saved password for {}@{}; enter one.", f.user, f.host));
-            fields = f;
-            continue;
-        };
-        match connect(event_loop, cli, store, &f.host, &f.user, password, source, f.save, true)? {
-            Outcome::Done => return Ok(()),
-            Outcome::Retry { msg, wrong_password } => {
-                error = Some(msg);
-                // Keep a password that may well be right for another try.
-                let password = if wrong_password { String::new() } else { f.password.clone() };
-                fields = ui::dialog::Fields { password, ..f };
-            }
-        }
-    }
-}
-
-enum Outcome {
-    Done,
-    /// The attempt failed; ask again with this message.
-    Retry { msg: String, wrong_password: bool },
-}
-
-/// Runs one session. For a dialog password every failure comes back as
-/// `Retry` so the dialog can show it and ask again.
+/// Runs one session.
 #[allow(clippy::too_many_arguments)]
 fn connect(
     event_loop: &mut winit::event_loop::EventLoop<ui::Tagged>,
@@ -319,25 +268,16 @@ fn connect(
     password: String,
     source: credentials::Source,
     save: bool,
-    from_dialog: bool,
-) -> Result<Outcome> {
-    let host = match resolve_ipv4(host_name, cli.port) {
-        Ok(h) => h,
-        Err(e) if from_dialog => return Ok(Outcome::Retry { msg: format!("{e:#}"), wrong_password: false }),
-        Err(e) => return Err(e),
-    };
+) -> Result<()> {
+    let host = resolve_ipv4(host_name, cli.port)?;
     let account = credentials::account(user, host_name, cli.port);
-    let rejected = Arc::new(AtomicBool::new(false));
     // Set on the first accepted login. The hook runs for every reconnect
-    // too, so saving happens at most once per password (one connect() call
-    // is one password; a new one typed into the dialog after a rejection
-    // gets its own chance).
+    // too, so saving happens at most once.
     let authed = Arc::new(AtomicBool::new(false));
     let on_auth: session::AuthHook = {
         let (store, account, password) = (store.clone(), account.clone(), password.clone());
-        let (rejected, authed) = (rejected.clone(), authed.clone());
+        let authed = authed.clone();
         Arc::new(move |ok| {
-            rejected.store(!ok, Ordering::SeqCst);
             if ok && authed.swap(true, Ordering::SeqCst) {
                 return;
             }
@@ -348,7 +288,7 @@ fn connect(
     let audio = if cli.no_audio {
         None
     } else {
-        audio::Player::new()
+        audio::Player::new(!cli.sound)
             .inspect_err(|e| tracing::warn!("no sound: {e:#}"))
             .ok()
     };
@@ -383,7 +323,7 @@ fn connect(
         audio: audio.clone(),
     };
     let opts = ui::Options {
-        title: format!("{host_name} — pippin"),
+        title: format!("{} — pippin", cli.name.as_deref().unwrap_or(host_name)),
         host_name: host_name.to_owned(),
         size: cli.size,
         scale: cli.scale,
@@ -391,14 +331,5 @@ fn connect(
         swap_ctrl_cmd: cli.swap_ctrl_cmd,
         reconnect: !cli.no_reconnect,
     };
-    let result = ui::run(event_loop, cfg, opts);
-    match result {
-        Err(e) if from_dialog => {
-            tracing::debug!("{e:?}");
-            let wrong_password = rejected.load(Ordering::SeqCst);
-            let msg = if wrong_password { "Wrong user name or password".into() } else { format!("{e:#}") };
-            Ok(Outcome::Retry { msg, wrong_password })
-        }
-        r => r.map(|()| Outcome::Done),
-    }
+    ui::run(event_loop, cfg, opts)
 }
